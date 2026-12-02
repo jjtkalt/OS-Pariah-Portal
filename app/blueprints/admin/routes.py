@@ -296,7 +296,8 @@ def system_settings():
 def dismiss_portal_update():
     """Hide the update banner for this browser session."""
     session["dismiss_portal_update"] = True
-    return redirect(request.referrer or url_for("admin.system_settings"))
+    # Always land on a fixed local route (never request.referrer — open-redirect risk).
+    return redirect(url_for("admin.system_settings"))
 
 
 @admin_bp.route("/settings/update-status", methods=["GET"])
@@ -332,7 +333,13 @@ def apply_portal_update():
     except (OSError, subprocess.TimeoutExpired) as exc:
         current_app.logger.error(f"Failed to start portal update oneshot: {exc}")
         return jsonify(
-            {"status": "error", "message": f"Could not start the update service: {exc}"}
+            {
+                "status": "error",
+                "message": (
+                    "Could not start the update service. "
+                    "Check journalctl for os-pariah and sudoers grants."
+                ),
+            }
         ), 500
 
     if proc.returncode != 0:
@@ -342,7 +349,8 @@ def apply_portal_update():
             {
                 "status": "error",
                 "message": (
-                    f"Could not start os-pariah-apply-update.service. Detail: {detail}"
+                    "Could not start os-pariah-apply-update.service. "
+                    "Confirm the RPM sudoers grant and check the journal."
                 ),
             }
         ), 500
