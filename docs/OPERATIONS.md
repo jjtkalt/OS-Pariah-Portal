@@ -27,7 +27,7 @@ sudo systemctl restart os-pariah.service
 | `os-pariah-worker-log.service` + `.timer` | Ingest gatekeeper logs; clean texture JPG cache; refresh texture gallery snapshot |
 | `os-pariah-worker-calendar.service` + `.timer` | Deliver calendar notification emails / in-world messages (timer fires every **1 minute**; windows are tolerant of ~60–90 s lateness and deduplicated) |
 | `os-pariah-cloudflare-ip.service` + `.timer` | Refresh Cloudflare proxy ranges in nginx real-IP conf (root; pulled in by `os-pariah.service`) |
-| `os-pariah-backup.service` + `.timer` | Daily self-backup of the `os_pariah` DB + conf/secrets + durable uploads (ticket attachments); not cache/IAR downloads. Backup dir is `os-pariah:opensim` `0750`. |
+| `os-pariah-backup.service` + `.timer` | Daily self-backup of the `os_pariah` DB + conf/secrets + durable uploads (ticket attachments); not cache/IAR downloads. Runs as `User=os-pariah` `Group=opensim` so the tree is natively `os-pariah:opensim` (`0750` / `0640`, group-readable for opensim offsite copy). IAR timer drop-in sync is a separate root `ExecStart=+` (`scripts/sync_iar_timer.py`). |
 
 ```bash
 sudo systemctl list-timers 'os-pariah-*'
@@ -54,7 +54,7 @@ Worker logs also land in `/var/log/os-pariah/` when that directory is writable b
 | Texture gallery cache | `/home/opensim/FSAssets/os-pariah-cache/` (`0775 os-pariah:opensim`; override path in System Settings) |
 | Ticket uploads (private) | `/var/lib/os-pariah/uploads/tickets/` (`0750 os-pariah:os-pariah`; served only via authenticated routes, not nginx static) |
 | IAR downloads | `/home/opensim/Backups/downloads/` |
-| Self-backups | `/home/opensim/Backups/portal/` (`0750 os-pariah:opensim`; override with `portal_backup_dir`; DB dump + conf/secrets + `/var/lib/os-pariah/uploads`) |
+| Self-backups | `/home/opensim/Backups/portal/` (`os-pariah:opensim`, dirs `0750` / files `0640`; override with `portal_backup_dir`; DB dump + conf/secrets + `/var/lib/os-pariah/uploads`). Readable by `opensim` for offsite copy. |
 | Nginx vhost | `/etc/nginx/vhosts.d/os-pariah.conf` |
 | Cloudflare real-IP | `/etc/nginx/conf.d/os-pariah-cloudflare-ip.conf` |
 
@@ -167,6 +167,7 @@ sudo systemctl start os-pariah-worker-log.service
 | Service fails at start | `journalctl -u os-pariah -n 100` — usually MariaDB unreachable or a migration error |
 | Worker fails with access denied / cannot read conf | `/etc/os-pariah` must be `0750 os-pariah:opensim` (not `os-pariah:os-pariah`). The withdrawn v1.0.1 release (old `os_pariah` paths, user `pariah`) had this bug — see [#61](https://github.com/jjtkalt/OS-Pariah-Portal/issues/61). Workaround: `sudo chown os-pariah:opensim /etc/os-pariah && sudo chmod 0750 /etc/os-pariah` |
 | Texture cache cleanup cannot delete JPGs | `/home/opensim/FSAssets/os-pariah-cache` must be `0775 os-pariah:opensim` so `opensim` workers can write. Workaround: `sudo chown -R os-pariah:opensim /home/opensim/FSAssets/os-pariah-cache && sudo chmod 0775 /home/opensim/FSAssets/os-pariah-cache` |
+| Portal backup tree is `root:root` / opensim cannot offsite-copy | Pre-hotfix units ran the backup as root. After upgrading, `os-pariah-backup.service` is `User=os-pariah` `Group=opensim`. Repair existing trees once: `sudo chown -R os-pariah:opensim /home/opensim/Backups/portal && sudo find /home/opensim/Backups/portal -type d -exec chmod 0750 {} + && sudo find /home/opensim/Backups/portal -type f -exec chmod 0640 {} +` |
 | Wrong visitor IP / bans misfire | Confirm Cloudflare Full (strict) and `os-pariah-cloudflare-ip.conf` is included; check `os-pariah-cloudflare-ip.timer` |
 | Sessions keep dropping after restart | `/etc/os-pariah/secrets` was regenerated or is missing from backups |
 | No Super Admin after install | Set `ADMIN_UUID` to your OpenSim PrincipalID and restart (migrate grants Super Admin; see [NAMING.md](NAMING.md)) |

@@ -5,7 +5,14 @@ Requires=os-pariah.service
 
 [Service]
 Type=oneshot
-# Root so we can read secrets/nginx conf and write the IAR timer drop-in.
+# Portal self-backup is user-space data (offsite copy runs as opensim). Create
+# the tree as os-pariah:opensim — do not run the whole job as root.
+User=os-pariah
+Group=opensim
 WorkingDirectory=/opt/os-pariah
+EnvironmentFile=/etc/os-pariah/os-pariah.conf
+EnvironmentFile=-/etc/os-pariah/secrets
 ExecStartPre=/opt/os-pariah/venv/bin/python /opt/os-pariah/scripts/check_mariadb.py
 ExecStart=/opt/os-pariah/venv/bin/python /opt/os-pariah/scripts/backup_portal.py
+# Only the IAR timer drop-in needs root (+ ignores User=/Group= above).
+ExecStart=+/opt/os-pariah/venv/bin/python /opt/os-pariah/scripts/sync_iar_timer.py

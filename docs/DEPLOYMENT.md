@@ -168,13 +168,15 @@ sudo systemctl start os-pariah
 All users must log in again.
 
 **Backups:** `os-pariah-backup.timer` (pulled in by `os-pariah.service`) runs
-`scripts/backup_portal.py` daily. Each run dumps the `os_pariah` MariaDB database and
-copies durable state: everything under `/etc/os-pariah/` (conf, secrets, OIDC key if
-present), nginx vhost + Cloudflare real-IP conf, and `/var/lib/os-pariah/uploads`
-(ticket attachments). Output lives under `portal_backup_dir` (default
-`/home/opensim/Backups/portal`, owned `os-pariah:opensim` `0750`). Texture cache,
-logs, and user IAR download trees are not included. Keep an off-host copy of that
-directory; treat backup trees that contain `secrets` as sensitive.
+`scripts/backup_portal.py` daily as `User=os-pariah` `Group=opensim`. Each run dumps
+the `os_pariah` MariaDB database and copies durable state: everything under
+`/etc/os-pariah/` (conf, secrets, OIDC key if present), nginx vhost + Cloudflare
+real-IP conf, and `/var/lib/os-pariah/uploads` (ticket attachments). Output lives
+under `portal_backup_dir` (default `/home/opensim/Backups/portal`, `os-pariah:opensim`,
+dirs `0750` / files `0640` so the `opensim` offsite-copy job can read it). Texture
+cache, logs, and user IAR download trees are not included. Keep an off-host copy of
+that directory; treat backup trees that contain `secrets` as sensitive. The IAR timer
+interval sync is a separate root step (`ExecStart=+/…/sync_iar_timer.py`).
 
 **Override:** Set `SECRET_KEY` in the process environment to skip auto-generation (useful for HA — every node must share the same key).
 

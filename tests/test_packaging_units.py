@@ -136,6 +136,20 @@ def test_canonical_os_pariah_naming_in_packaging():
         assert (PACKAGING / name).is_file(), name
 
 
+def test_backup_unit_runs_as_os_pariah_opensim_not_root():
+    """Portal backups are user-space data; only IAR timer sync stays root (+)."""
+    text = (PACKAGING / "os-pariah-backup.service").read_text(encoding="utf-8")
+    assert re.search(r"^User=os-pariah$", text, re.M)
+    assert re.search(r"^Group=opensim$", text, re.M)
+    assert "backup_portal.py" in text
+    assert re.search(
+        r"^ExecStart=\+/opt/os-pariah/venv/bin/python /opt/os-pariah/scripts/sync_iar_timer\.py\s*$",
+        text,
+        re.M,
+    )
+    assert (SCRIPTS / "sync_iar_timer.py").is_file()
+
+
 def test_packaging_has_no_legacy_pariah_names():
     legacy = re.compile(
         r"(?<![\w-])pariah(?:[-_.]|\.service|\.timer)|/opt/os_pariah|/etc/os_pariah"

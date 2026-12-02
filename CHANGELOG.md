@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Portal backups owned root:root / unreadable by opensim:** `os-pariah-backup.service` now runs as `User=os-pariah` `Group=opensim`, so each run is created with the shared ownership the offsite copy job expects. Backup copies are `0750` / `0640` (group-readable); live `/etc/os-pariah/secrets` stays `0600`. The only remaining root step is IAR timer drop-in sync via `ExecStart=+/…/sync_iar_timer.py`. After upgrading, repair any existing root-owned trees once: `sudo chown -R os-pariah:opensim /home/opensim/Backups/portal && sudo chmod -R u=rwX,g=rX,o= /home/opensim/Backups/portal && sudo find /home/opensim/Backups/portal -type f -exec chmod 0640 {} +`.
+
 ## [1.2.4] – 2026-11-26
 
 Hotfix over **v1.2.3**: the in-viewer welcome page now follows the grid's theme settings. Upgrade from v1.2.3 is a straight RPM install; no migrations or config changes are required.
