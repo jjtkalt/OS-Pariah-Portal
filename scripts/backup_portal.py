@@ -5,8 +5,11 @@ config and upload trees.
 
 Includes ticket attachments and other durable files under /var/lib/os-pariah
 and /etc/os-pariah. Excludes caches and user IAR download trees (those have
-their own retention workers). Also syncs os-pariah-worker-iar.timer
-OnUnitActiveSec from iar_sweep_interval_days.
+their own retention workers).
+
+The packaged unit runs this as User=os-pariah Group=opensim so the backup tree
+is natively readable by both the portal account and the opensim offsite-copy
+job. IAR timer drop-in sync is a separate root ExecStart=+ (scripts/sync_iar_timer.py).
 """
 
 from __future__ import annotations
@@ -47,12 +50,12 @@ ETC_OS_PARIAH_DIR = "/etc/os-pariah"
 # Not caches, logs, or IAR download trees.
 SIGNIFICANT_DIRS = ("/var/lib/os-pariah/uploads",)
 
-IAR_TIMER_DROPIN_DIR = "/etc/systemd/system/os-pariah-worker-iar.timer.d"
-IAR_TIMER_DROPIN_FILE = os.path.join(IAR_TIMER_DROPIN_DIR, "interval.conf")
-
 BACKUP_OWNER = "os-pariah"
 BACKUP_GROUP = "opensim"
 BACKUP_DIR_MODE = 0o750
+# Group-readable so opensim can offsite-copy. Live /etc/os-pariah/secrets stays 0600;
+# only the backup *copy* is 0640.
+BACKUP_FILE_MODE = 0o640
 
 
 def _config_int(conn, key: str, minimum: int = 1) -> int:
@@ -74,16 +77,44 @@ def _find_dump_binary() -> str:
     raise RuntimeError("Neither mariadb-dump nor mysqldump found on PATH.")
 
 
-def ensure_backup_dir_ownership(path: Path) -> None:
-    """Ensure backup roots are os-pariah:opensim (0750) when running as root."""
+def ensure_backup_dir_permissions(path: Path) -> None:
+    """Create the backup root and keep it os-pariah:opensim 0750 when possible."""
     path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, BACKUP_DIR_MODE)
+    except OSError as exc:
+        print(f"Portal Backup: could not chmod {path}: {exc}")
     if os.geteuid() != 0:
         return
     try:
         shutil.chown(path, user=BACKUP_OWNER, group=BACKUP_GROUP)
-        os.chmod(path, BACKUP_DIR_MODE)
     except (OSError, LookupError, PermissionError) as exc:
         print(f"Portal Backup: could not set ownership on {path}: {exc}")
+
+
+def apply_backup_tree_permissions(run_dir: Path) -> None:
+    """Force the completed run to os-pariah:opensim with group-readable modes.
+
+    When the unit runs as User=os-pariah Group=opensim, ownership is already
+    correct and we only need the modes. When someone runs this as root, also
+    chown so the tree is not left root:root.
+    """
+    for dirpath, _dirnames, filenames in os.walk(run_dir):
+        try:
+            if os.geteuid() == 0:
+                shutil.chown(dirpath, user=BACKUP_OWNER, group=BACKUP_GROUP)
+            os.chmod(dirpath, BACKUP_DIR_MODE)
+        except (OSError, LookupError, PermissionError) as exc:
+            print(f"Portal Backup: could not fix dir {dirpath}: {exc}")
+            continue
+        for name in filenames:
+            fpath = Path(dirpath) / name
+            try:
+                if os.geteuid() == 0:
+                    shutil.chown(fpath, user=BACKUP_OWNER, group=BACKUP_GROUP)
+                os.chmod(fpath, BACKUP_FILE_MODE)
+            except (OSError, LookupError, PermissionError) as exc:
+                print(f"Portal Backup: could not fix file {fpath}: {exc}")
 
 
 def _copy_file_into_files_tree(src_path: Path, files_dir: Path) -> str | None:
@@ -93,8 +124,8 @@ def _copy_file_into_files_tree(src_path: Path, files_dir: Path) -> str | None:
     target = files_dir / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src_path, target)
-    if src_path.name == "secrets":
-        os.chmod(target, 0o600)
+    # Drop source-mode quirks (e.g. live secrets 0600); finalize sets 0640.
+    os.chmod(target, BACKUP_FILE_MODE)
     return src_path.as_posix()
 
 
@@ -132,6 +163,7 @@ def dump_portal_database(dest_sql_gz: Path) -> None:
 
         with gzip.open(dest_sql_gz, "wb") as out:
             out.write(proc.stdout)
+        os.chmod(dest_sql_gz, BACKUP_FILE_MODE)
     finally:
         with suppress(OSError):
             os.unlink(cfg_path)
@@ -168,7 +200,7 @@ def copy_significant_files(dest_dir: Path) -> list[str]:
 
 
 def copy_significant_dirs(dest_dir: Path) -> list[str]:
-    """Copy durable directory trees (ticket uploads, etc.)."""
+    """Copy durable directory trees (ticket attachments, etc.)."""
     copied: list[str] = []
     files_dir = dest_dir / "files"
     files_dir.mkdir(parents=True, exist_ok=True)
@@ -186,23 +218,6 @@ def copy_significant_dirs(dest_dir: Path) -> list[str]:
         copied.append(src)
         print(f"Portal Backup: copied directory {src}")
     return copied
-
-
-def finalize_run_dir_ownership(run_dir: Path) -> None:
-    """chown -R os-pariah:opensim on a completed run; keep secrets 0600."""
-    if os.geteuid() != 0:
-        return
-    try:
-        for dirpath, _dirnames, filenames in os.walk(run_dir):
-            shutil.chown(dirpath, user=BACKUP_OWNER, group=BACKUP_GROUP)
-            os.chmod(dirpath, BACKUP_DIR_MODE)
-            for name in filenames:
-                fpath = Path(dirpath) / name
-                shutil.chown(fpath, user=BACKUP_OWNER, group=BACKUP_GROUP)
-                if name == "secrets":
-                    os.chmod(fpath, 0o600)
-    except (OSError, LookupError, PermissionError) as exc:
-        print(f"Portal Backup: could not finalize ownership on {run_dir}: {exc}")
 
 
 def purge_old_backups(backup_root: Path, retention_days: int) -> int:
@@ -224,41 +239,6 @@ def purge_old_backups(backup_root: Path, retention_days: int) -> int:
     return removed
 
 
-def sync_iar_timer_interval(days: int) -> None:
-    """Write a systemd drop-in so the IAR timer honors iar_sweep_interval_days."""
-    days = max(1, int(days))
-    try:
-        os.makedirs(IAR_TIMER_DROPIN_DIR, mode=0o755, exist_ok=True)
-        content = (
-            "# Generated by scripts/backup_portal.py — do not edit by hand.\n"
-            "# Source of truth: portal setting iar_sweep_interval_days\n"
-            "[Timer]\n"
-            "# Empty assignment resets the unit-file value before setting ours.\n"
-            "OnUnitActiveSec=\n"
-            f"OnUnitActiveSec={days}d\n"
-        )
-        with open(IAR_TIMER_DROPIN_FILE, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        os.chmod(IAR_TIMER_DROPIN_FILE, 0o644)
-        reload = subprocess.run(
-            ["/bin/systemctl", "daemon-reload"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if reload.returncode != 0:
-            print(
-                f"Portal Backup: wrote IAR timer drop-in ({days}d) but "
-                f"daemon-reload failed: {(reload.stderr or '').strip()}"
-            )
-        else:
-            print(
-                f"Portal Backup: synced os-pariah-worker-iar.timer to every {days} day(s)."
-            )
-    except OSError as exc:
-        print(f"Portal Backup: could not sync IAR timer interval: {exc}")
-
-
 def run_backup() -> int:
     conn = get_app_db_connection()
     try:
@@ -267,16 +247,15 @@ def run_backup() -> int:
             or "/home/opensim/Backups/portal"
         ).strip()
         retention_days = _config_int(conn, "portal_backup_retention_days", minimum=1)
-        sweep_days = _config_int(conn, "iar_sweep_interval_days", minimum=1)
     finally:
         conn.close()
 
     root = Path(backup_dir)
-    ensure_backup_dir_ownership(root)
+    ensure_backup_dir_permissions(root)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = root / stamp
     run_dir.mkdir(parents=True, exist_ok=False)
-    ensure_backup_dir_ownership(run_dir)
+    ensure_backup_dir_permissions(run_dir)
 
     print(f"Portal Backup: writing {run_dir}")
     try:
@@ -284,7 +263,6 @@ def run_backup() -> int:
         print("Portal Backup: database dump complete.")
         copied_files = copy_significant_files(run_dir)
         copied_dirs = copy_significant_dirs(run_dir)
-        finalize_run_dir_ownership(run_dir)
         manifest = run_dir / "MANIFEST.txt"
         with open(manifest, "w", encoding="utf-8") as fh:
             fh.write(f"created_utc={stamp}\n")
@@ -293,15 +271,12 @@ def run_backup() -> int:
                 fh.write(f"file={path}\n")
             for path in copied_dirs:
                 fh.write(f"dir={path}\n")
-        if os.geteuid() == 0:
-            with suppress(OSError, LookupError, PermissionError):
-                shutil.chown(manifest, user=BACKUP_OWNER, group=BACKUP_GROUP)
+        apply_backup_tree_permissions(run_dir)
         purged = purge_old_backups(root, retention_days)
         if purged:
             print(
                 f"Portal Backup: removed {purged} run(s) older than {retention_days} day(s)."
             )
-        sync_iar_timer_interval(sweep_days)
         print("Portal Backup: success.")
         return 0
     except Exception as exc:
