@@ -75,6 +75,16 @@
                 </div>
             </nav>
 
+            {% if portal_update and portal_update.available %}
+                <div class="alert info">
+                    OS-Pariah <strong>v{{ portal_update.latest }}</strong> is available
+                    (you have v{{ portal_update.local }}).
+                    <a href="{{ portal_update.url }}" target="_blank" rel="noopener">Release notes</a>
+                    · <a href="{{ url_for('admin.system_settings') }}">System Settings</a>
+                    · <a href="{{ url_for('admin.dismiss_portal_update') }}">Dismiss</a>
+                </div>
+            {% endif %}
+
             {% with messages = get_flashed_messages(with_categories=true) %}
                 {% if messages %}
                     {% for category, message in messages %}

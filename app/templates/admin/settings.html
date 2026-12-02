@@ -9,6 +9,41 @@
     </span>
 </div>
 
+{% if is_super_admin %}
+<fieldset class="card mb-20" id="portal-update-panel">
+    <legend>Portal software update</legend>
+    <p class="text-muted mt-0">
+        Super Admin only. Updates download the signed RPM from GitHub Releases, verify SHA256 and the
+        ecosystem GPG signature, install the package, and restart the portal. Migrations run on service start.
+    </p>
+    {% if portal_update and portal_update.available %}
+    <div class="alert info" id="portal-update-available">
+        <strong>v{{ portal_update.latest }}</strong> is available
+        (installed: v{{ portal_update.local }}).
+        <a href="{{ portal_update.url }}" target="_blank" rel="noopener">Release notes</a>
+    </div>
+    <div class="d-flex gap-10" style="align-items: flex-end; flex-wrap: wrap;">
+        <div>
+            <label for="update-confirm">Type UPDATE to confirm</label>
+            <input type="text" id="update-confirm" autocomplete="off" placeholder="UPDATE">
+        </div>
+        <button type="button" id="btn-apply-update" class="btn-warning">
+            Apply update to v{{ portal_update.latest }}
+        </button>
+    </div>
+    {% else %}
+    <p class="mb-0">No newer GitHub release detected for this install.</p>
+    {% endif %}
+    <div id="portal-update-status" class="mt-10 text-sm text-muted"
+         data-state="{{ update_status.get('state', '') }}"
+         data-ok="{{ update_status.get('ok', '') }}">
+        {% if update_status.get('message') %}
+        Last update status: {{ update_status.get('message') }}
+        {% endif %}
+    </div>
+</fieldset>
+{% endif %}
+
 {% for category, fields in schema.items() %}
 <fieldset class="card p-0 mb-20">
     <legend>{{ category }}</legend>
@@ -207,5 +242,73 @@
     document.querySelectorAll('.js-delete-setting').forEach(btn => {
         btn.addEventListener('click', () => deleteSetting(btn.dataset.key));
     });
+
+    (function () {
+        const applyBtn = document.getElementById('btn-apply-update');
+        const confirmInput = document.getElementById('update-confirm');
+        const statusEl = document.getElementById('portal-update-status');
+        if (!applyBtn || !confirmInput || !statusEl) return;
+
+        function setStatus(text, isError) {
+            statusEl.textContent = text || '';
+            statusEl.className = 'mt-10 text-sm ' + (isError ? 'alert error' : 'text-muted');
+        }
+
+        applyBtn.addEventListener('click', async () => {
+            if (confirmInput.value.trim().toUpperCase() !== 'UPDATE') {
+                setStatus('Type UPDATE in the confirmation field first.', true);
+                return;
+            }
+            applyBtn.disabled = true;
+            setStatus('Starting verified update…', false);
+            try {
+                const body = new URLSearchParams();
+                body.set('confirm', confirmInput.value.trim());
+                const tokenMeta = document.querySelector('meta[name="csrf-token"]');
+                if (tokenMeta) body.set('csrf_token', tokenMeta.getAttribute('content'));
+                const resp = await fetch("{{ url_for('admin.apply_portal_update') }}", {
+                    method: 'POST',
+                    headers: { 'Accept': 'application/json' },
+                    body,
+                });
+                const data = await resp.json();
+                if (!resp.ok || data.status !== 'success') {
+                    setStatus(data.message || 'Could not start update.', true);
+                    applyBtn.disabled = false;
+                    return;
+                }
+                setStatus(data.message, false);
+                let tries = 0;
+                const timer = setInterval(async () => {
+                    tries += 1;
+                    try {
+                        const st = await fetch("{{ url_for('admin.portal_update_status') }}", {
+                            headers: { 'Accept': 'application/json' },
+                        });
+                        const payload = await st.json();
+                        if (payload && payload.message) {
+                            setStatus(payload.message, payload.ok === false && payload.state === 'error');
+                        }
+                        if (payload && (payload.state === 'ok' || payload.state === 'error')) {
+                            clearInterval(timer);
+                            applyBtn.disabled = false;
+                        }
+                    } catch (err) {
+                        setStatus(
+                            'Portal may be restarting. Wait a minute, then reload this page.',
+                            false
+                        );
+                    }
+                    if (tries > 90) {
+                        clearInterval(timer);
+                        applyBtn.disabled = false;
+                    }
+                }, 2000);
+            } catch (err) {
+                setStatus('Request failed: ' + err, true);
+                applyBtn.disabled = false;
+            }
+        });
+    })();
 </script>
 {% endblock %}

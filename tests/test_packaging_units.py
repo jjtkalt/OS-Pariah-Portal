@@ -71,6 +71,16 @@ def test_sudoers_only_allows_starting_iar_worker():
     assert "start os-pariah-worker-iar.service" in control
     assert "stop" not in control
     assert "restart" not in control
+    update = next(
+        line
+        for line in text.splitlines()
+        if line.startswith("Cmnd_Alias OS_PARIAH_UPDATE")
+    )
+    assert "start os-pariah-apply-update.service" in update
+    assert "stop" not in update
+    assert "restart" not in update
+    assert "zypper" not in text
+    assert "rpm -Uvh" not in text
 
 
 def test_spec_locks_down_code_tree_and_sudoers():
