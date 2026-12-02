@@ -1,0 +1,15 @@
+[Unit]
+Description=OS-Pariah verified RPM self-update (root oneshot)
+Documentation=https://github.com/jjtkalt/OS-Pariah-Portal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Must stay root: package install + systemctl restart. The script also refuses
+# to run unless geteuid()==0 (defense in depth).
+User=root
+Group=root
+WorkingDirectory=/opt/os-pariah
+EnvironmentFile=-/etc/os-pariah/os-pariah.conf
+ExecStart=/opt/os-pariah/venv/bin/python /opt/os-pariah/scripts/apply_portal_update.py --target latest

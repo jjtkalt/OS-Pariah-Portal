@@ -144,12 +144,28 @@ def create_app(config_class="app.config.Config"):
             "portal_background_image": portal_background_image,
             "portal_favicon": portal_favicon,
             "portal_version": get_portal_version(),
+            "portal_update": _portal_update_notice(),
             "has_permission": auth_helpers.has_permission,
             "has_any_permissions": auth_helpers.has_any_permissions,
             "PERMS": auth_helpers,  # Allows {{ PERMS.PERM_SUPER_ADMIN }} in HTML
             "RBAC_SCHEMA": RBAC_SCHEMA,
             "check_bit": lambda mask, bit: bool(mask & bit),
         }
+
+    def _portal_update_notice():
+        """Super Admin only; fail-open (never break a page for GitHub/network issues)."""
+        try:
+            from app.utils.auth_helpers import has_permission
+            from app.utils.schema import PERM_SUPER_ADMIN
+            from app.utils.update_check import portal_update_for_template
+
+            if not session.get("uuid") or not has_permission(PERM_SUPER_ADMIN):
+                return None
+            if session.get("dismiss_portal_update"):
+                return None
+            return portal_update_for_template()
+        except Exception:  # noqa: BLE001
+            return None
 
     from .blueprints.admin.routes import admin_bp
     from .blueprints.admin.user_mgmt import user_mgmt_bp

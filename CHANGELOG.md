@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.5] – 2026-12-02
+
+Hotfix over **v1.2.4**: portal backup ownership for opensim offsite copy, plus Super Admin update-check / verified in-app RPM apply. Upgrade from v1.2.4 is a straight RPM install; no migrations are required. After upgrade, repair any existing root-owned backup trees once (see Fixed).
+
+### Added
+
+- **Super Admin update check:** compares the installed portal version to the latest public GitHub Release (cached, fail-open) and shows a banner plus a System Settings status for Super Admins.
+- **Verified in-app RPM apply (Super Admin):** System Settings can start `os-pariah-apply-update.service` via a narrow sudoers grant. The root oneshot downloads the RPM and `.sha256`, requires SHA256 match and `rpm --checksig` GPG OK (and `geteuid()==0`), then `rpm -Uvh` + `systemctl restart os-pariah`. Migrations still run on `ExecStartPre`. Aborts with a Super Admin–visible status reason on any assurance failure.
+
+### Fixed
+
+- **Portal backups owned root:root / unreadable by opensim:** `os-pariah-backup.service` now runs as `User=os-pariah` `Group=opensim`, so each run is created with the shared ownership the offsite copy job expects. Backup copies are `0750` / `0640` (group-readable); live `/etc/os-pariah/secrets` stays `0600`. The only remaining root step is IAR timer drop-in sync via `ExecStart=+/…/sync_iar_timer.py`. After upgrading, repair any existing root-owned trees once: `sudo chown -R os-pariah:opensim /home/opensim/Backups/portal && sudo chmod -R u=rwX,g=rX,o= /home/opensim/Backups/portal && sudo find /home/opensim/Backups/portal -type f -exec chmod 0640 {} +`.
+
 ## [1.2.4] – 2026-11-26
 
 Hotfix over **v1.2.3**: the in-viewer welcome page now follows the grid's theme settings. Upgrade from v1.2.3 is a straight RPM install; no migrations or config changes are required.

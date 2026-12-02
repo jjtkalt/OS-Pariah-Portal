@@ -71,6 +71,16 @@ def test_sudoers_only_allows_starting_iar_worker():
     assert "start os-pariah-worker-iar.service" in control
     assert "stop" not in control
     assert "restart" not in control
+    update = next(
+        line
+        for line in text.splitlines()
+        if line.startswith("Cmnd_Alias OS_PARIAH_UPDATE")
+    )
+    assert "start os-pariah-apply-update.service" in update
+    assert "stop" not in update
+    assert "restart" not in update
+    assert "zypper" not in text
+    assert "rpm -Uvh" not in text
 
 
 def test_spec_locks_down_code_tree_and_sudoers():
@@ -134,6 +144,20 @@ def test_canonical_os_pariah_naming_in_packaging():
         "os-pariah-cloudflare-ip.conf",
     ):
         assert (PACKAGING / name).is_file(), name
+
+
+def test_backup_unit_runs_as_os_pariah_opensim_not_root():
+    """Portal backups are user-space data; only IAR timer sync stays root (+)."""
+    text = (PACKAGING / "os-pariah-backup.service").read_text(encoding="utf-8")
+    assert re.search(r"^User=os-pariah$", text, re.M)
+    assert re.search(r"^Group=opensim$", text, re.M)
+    assert "backup_portal.py" in text
+    assert re.search(
+        r"^ExecStart=\+/opt/os-pariah/venv/bin/python /opt/os-pariah/scripts/sync_iar_timer\.py\s*$",
+        text,
+        re.M,
+    )
+    assert (SCRIPTS / "sync_iar_timer.py").is_file()
 
 
 def test_packaging_has_no_legacy_pariah_names():
