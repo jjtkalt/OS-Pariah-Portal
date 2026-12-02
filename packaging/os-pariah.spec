@@ -99,6 +99,7 @@ cp packaging/os-pariah-cloudflare-ip.service %{buildroot}/usr/lib/systemd/system
 cp packaging/os-pariah-cloudflare-ip.timer %{buildroot}/usr/lib/systemd/system/
 cp packaging/os-pariah-backup.service %{buildroot}/usr/lib/systemd/system/
 cp packaging/os-pariah-backup.timer %{buildroot}/usr/lib/systemd/system/
+cp packaging/os-pariah-apply-update.service %{buildroot}/usr/lib/systemd/system/
 
 # Add the Nginx files (Please install certbot, don't use dummy certs!)
 cp packaging/os-pariah.conf %{buildroot}/etc/nginx/vhosts.d/
@@ -188,6 +189,7 @@ echo "========================================================="
 /usr/lib/systemd/system/os-pariah-cloudflare-ip.timer
 /usr/lib/systemd/system/os-pariah-backup.service
 /usr/lib/systemd/system/os-pariah-backup.timer
+/usr/lib/systemd/system/os-pariah-apply-update.service
 %doc packaging/inworld/README.md
 %config(noreplace) /etc/nginx/vhosts.d/os-pariah.conf
 %config(noreplace) /etc/nginx/conf.d/os-pariah-cloudflare-ip.conf

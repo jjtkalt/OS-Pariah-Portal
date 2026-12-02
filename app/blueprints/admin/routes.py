@@ -2,6 +2,7 @@ import gzip
 import io
 import os
 import re
+import subprocess
 import uuid
 
 import cv2
@@ -35,6 +36,7 @@ from app.utils.schema import (
     PERM_APPROVE_USERS,
     PERM_MANAGE_EVENTS,
     PERM_MANAGE_SETTINGS,
+    PERM_SUPER_ADMIN,
     PERM_VIEW_ASSETS,
     PERM_VIEW_AUDIT,
 )
@@ -43,6 +45,15 @@ from app.utils.texture_gallery import (
     fetch_textures_inverted,
     snapshot_count,
 )
+
+APPLY_UPDATE_UNIT = "os-pariah-apply-update.service"
+APPLY_UPDATE_SUDO = [
+    "/usr/bin/sudo",
+    "-n",
+    "/bin/systemctl",
+    "start",
+    APPLY_UPDATE_UNIT,
+]
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -261,11 +272,101 @@ def system_settings():
     known_keys = [k for cat in KNOWN_SETTINGS.values() for k in cat]
     custom_settings = {k: v for k, v in db_settings.items() if k not in known_keys}
 
+    update_status = {}
+    if has_permission(PERM_SUPER_ADMIN):
+        try:
+            from scripts.apply_portal_update import read_status
+
+            update_status = read_status()
+        except Exception:  # noqa: BLE001
+            update_status = {}
+
     return render_template(
         "admin/settings.html",
         schema=KNOWN_SETTINGS,
         db_settings=db_settings,
         custom_settings=custom_settings,
+        update_status=update_status,
+        is_super_admin=has_permission(PERM_SUPER_ADMIN),
+    )
+
+
+@admin_bp.route("/settings/dismiss-update", methods=["GET", "POST"])
+@rbac_required(PERM_SUPER_ADMIN)
+def dismiss_portal_update():
+    """Hide the update banner for this browser session."""
+    session["dismiss_portal_update"] = True
+    # Always land on a fixed local route (never request.referrer — open-redirect risk).
+    return redirect(url_for("admin.system_settings"))
+
+
+@admin_bp.route("/settings/update-status", methods=["GET"])
+@rbac_required(PERM_SUPER_ADMIN)
+def portal_update_status():
+    """JSON status for the apply-update oneshot (polled from System Settings)."""
+    from scripts.apply_portal_update import read_status
+
+    return jsonify(read_status())
+
+
+@admin_bp.route("/settings/apply-update", methods=["POST"])
+@rbac_required(PERM_SUPER_ADMIN)
+def apply_portal_update():
+    """Start the root oneshot that downloads, verifies, installs, and restarts."""
+    confirm = (request.form.get("confirm") or "").strip().upper()
+    if confirm != "UPDATE":
+        return jsonify(
+            {
+                "status": "error",
+                "message": "Type UPDATE in the confirmation field to start the upgrade.",
+            }
+        ), 400
+
+    try:
+        proc = subprocess.run(
+            APPLY_UPDATE_SUDO,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        current_app.logger.error(f"Failed to start portal update oneshot: {exc}")
+        return jsonify(
+            {
+                "status": "error",
+                "message": (
+                    "Could not start the update service. "
+                    "Check journalctl for os-pariah and sudoers grants."
+                ),
+            }
+        ), 500
+
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+        current_app.logger.error(f"portal update sudo failed: {detail}")
+        return jsonify(
+            {
+                "status": "error",
+                "message": (
+                    "Could not start os-pariah-apply-update.service. "
+                    "Confirm the RPM sudoers grant and check the journal."
+                ),
+            }
+        ), 500
+
+    log_audit_action(
+        "Portal Update",
+        f"Started {APPLY_UPDATE_UNIT} (verified RPM self-update).",
+    )
+    return jsonify(
+        {
+            "status": "success",
+            "message": (
+                "Update started. The portal will restart when the package is installed. "
+                "This page will poll status; if it stops responding, wait a minute and reload."
+            ),
+        }
     )
 
 

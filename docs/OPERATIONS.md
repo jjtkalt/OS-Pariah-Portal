@@ -99,6 +99,20 @@ Workflow YAML for a given release is the copy at the **tagged commit**. Fixing t
 
 When the RPM bumps the system Python (for example **3.12 → 3.13**), `%post` recreates `/opt/os-pariah/venv` with `python3.13 -m venv --clear`. On Leap 16, `zypper` can pull `python313` via the package recommends; on Leap 15.6 you must already have provided `/usr/bin/python3.13`. For a manual install, recreate the venv the same way before restarting.
 
+### In-app update (Super Admin)
+
+Super Admins see an “update available” banner when the installed version is behind the latest public GitHub Release (cached under `/var/lib/os-pariah/update_check_cache.json`; fail-open on network errors).
+
+From **System Settings**, they can start a verified apply:
+
+1. Host must already trust the OS-Pariah ecosystem signing key (`rpm --import` — [README.md](../README.md) § PGP signing key).
+2. Confirm by typing `UPDATE`; the portal runs only  
+   `sudo -n systemctl start os-pariah-apply-update.service` (narrow sudoers alias).
+3. That root oneshot (`scripts/apply_portal_update.py`) refuses non-root (`geteuid() != 0`), downloads the RPM **and** `.rpm.sha256`, requires SHA256 match and `rpm --checksig` GPG OK, then `rpm -Uvh` and `systemctl restart os-pariah`. Migrations run on the existing `ExecStartPre` path.
+4. Status / abort reasons are written to `/var/lib/os-pariah/update_status.json` for the settings UI.
+
+SSH/`zypper` upgrades remain fully supported; the in-app path is an alternate for hosts that can reach GitHub Releases.
+
 ## Theming (custom CSS)
 
 Appearance is configured under **System Settings → Grid Identity**:
