@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.5] – 2026-12-02
+
+Hotfix over **v1.2.4**: portal backup ownership for opensim offsite copy, plus Super Admin update-check / verified in-app RPM apply. Upgrade from v1.2.4 is a straight RPM install; no migrations are required. After upgrade, repair any existing root-owned backup trees once (see Fixed).
+
 ### Added
 
 - **Super Admin update check:** compares the installed portal version to the latest public GitHub Release (cached, fail-open) and shows a banner plus a System Settings status for Super Admins.
