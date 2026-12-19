@@ -1,0 +1,20 @@
+[Unit]
+Description=OpenSim Robust (%i)
+After=network-online.target mariadb.service
+Wants=network-online.target
+Requires=mariadb.service
+PartOf=robust.target
+
+[Service]
+Type=simple
+User=opensim
+Group=opensim
+Environment=InstName=%i
+ExecStart=@@GRID_BIN@@/os-pariah-grid-run robust %i
+ExecStop=@@GRID_BIN@@/os-pariah-grid-run stop Robust-%i
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=2min
+
+[Install]
+WantedBy=robust.target

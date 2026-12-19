@@ -1,0 +1,7 @@
+[Unit]
+Description=OpenSim regions
+Wants=robust.target
+After=network-online.target mariadb.service robust.target
+
+[Install]
+WantedBy=multi-user.target

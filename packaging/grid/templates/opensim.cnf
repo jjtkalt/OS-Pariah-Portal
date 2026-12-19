@@ -1,0 +1,11 @@
+# MariaDB tuning for OpenSimulator, written by os-pariah-bootstrap (new grid).
+[mysqld]
+max_allowed_packet=1G
+character-set-client-handshake=FALSE
+character-set-server=utf8mb4
+collation-server=utf8mb4_general_ci
+lower_case_table_names=1
+bind-address=127.0.0.1
+innodb_buffer_pool_size=@@INNODB_BUFFER_POOL@@
+innodb_flush_method=O_DIRECT
+innodb_fast_shutdown=0
