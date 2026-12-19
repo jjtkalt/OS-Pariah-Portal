@@ -264,6 +264,43 @@ def _check_host_bootstrap(ctx: StepContext) -> StepCheck:
     return result
 
 
+def _robust_answers(port: str, timeout: float = 5.0) -> bool:
+    import urllib.request
+
+    url = f"http://127.0.0.1:{int(port)}/get_grid_info"
+    with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 - fixed local URL
+        return resp.status == 200
+
+
+def _check_grid_status(ctx: StepContext) -> StepCheck:
+    """Managed grids only: Robust answers locally and at least one region registered."""
+    result = StepCheck()
+    port = load_current(ctx.conn, ("robust_public_port",))["robust_public_port"]
+    try:
+        _robust_answers(port)
+    except Exception as exc:  # noqa: BLE001 - surfaced to the admin
+        result.errors.append(
+            f"Robust is not answering on 127.0.0.1:{port} ({exc.__class__.__name__}). "
+            "Check: systemctl status robust@main (as root)."
+        )
+    try:
+        robust = ctx.robust()
+        with robust.cursor() as cursor:
+            cursor.execute("SELECT COUNT(*) AS n FROM regions")
+            row = cursor.fetchone() or {}
+        count = row.get("n", 0) if isinstance(row, dict) else row[0]
+        if not count:
+            result.warnings.append(
+                "No region is registered with Robust yet; start one with "
+                "systemctl start opensim@<Region> (as root)."
+            )
+    except Exception as exc:  # noqa: BLE001
+        result.errors.append(
+            f"Cannot read the grid's regions table: {exc.__class__.__name__}."
+        )
+    return result
+
+
 def _check_read_paths(ctx: StepContext) -> StepCheck:
     result = StepCheck()
     current = load_current(ctx.conn, _READ_PATH_KEYS)
@@ -384,6 +421,18 @@ STEPS: tuple[Step, ...] = (
         ),
         auto=True,
         check_fn=_check_host_bootstrap,
+    ),
+    Step(
+        id="grid_status",
+        version=1,
+        title="Grid running",
+        description=(
+            "os-pariah-bootstrap installed this grid. This step only checks that Robust "
+            "answers on this host and a region is registered; it changes nothing."
+        ),
+        auto=True,
+        providers=frozenset({"managed"}),
+        check_fn=_check_grid_status,
     ),
     Step(
         id="grid_identity",

@@ -4,19 +4,28 @@
 Solves the chicken-and-egg that stops the portal from starting (no conf, no database),
 then hands over to the web wizard at ``/setup``.
 
-Does:
+Two modes:
+
+* ``--mode existing`` (default): the grid already runs on this host. Bootstrap never
+  modifies it.
+* ``--mode new``: a virgin openSUSE Leap 16 host. Bootstrap first installs a grid
+  (MariaDB, NGC-Tranquillity, Robust + one region, admin avatar) through
+  scripts/os_pariah_grid_install.py, then continues as below. Refused when any grid is
+  already present.
+
+Then, in both modes:
   1. Create the portal database (``os_pariah``) and a portal-only MariaDB account.
-  2. Create a **SELECT-only** account on the *existing* grid (Robust) database. The grid
-     must already exist; it is never modified.
+  2. Create a **SELECT-only** account on the grid (Robust) database.
   3. Write ``/etc/os-pariah/os-pariah.conf`` (0640 os-pariah:opensim).
   4. Optionally set the nginx ``server_name`` / certificate paths, ``nginx -t``, reload.
   5. Write a one-time setup token and ``systemctl enable --now os-pariah``.
 
-Never does: touch OpenSim units, ``*.ini`` files, the Robust schema, or any OpenSim
-service. The only units it controls are this instance's own unit and nginx (reload).
+Existing mode never touches OpenSim units, ``*.ini`` files, the Robust schema, or any
+OpenSim service; the only units it controls are this instance's own unit and nginx.
 
-Automation: ``--non-interactive``, ``--answers FILE`` (JSON, ``answers_version: 1``),
-``--json`` (machine-readable result), ``--dry-run`` (print the plan, change nothing).
+Automation: ``--non-interactive``, ``--answers FILE`` (JSON, ``answers_version: 2``;
+version 1 files are read as existing mode), ``--json`` (machine-readable result),
+``--dry-run`` (print the plan, change nothing).
 """
 
 from __future__ import annotations
@@ -36,7 +45,9 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ANSWERS_VERSION = 1
+ANSWERS_VERSION = 2
+SUPPORTED_ANSWERS_VERSIONS = (1, 2)
+MODES = ("existing", "new")
 PLACEHOLDER_DB_PASS = "ChangeMe-LocalDev"  # .env.example template value
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -57,6 +68,20 @@ instance_mod = _load_instance_module()
 Instance = instance_mod.Instance
 ReservedInstanceError = instance_mod.ReservedInstanceError
 
+
+def _load_grid_module():
+    """The managed grid installer, loaded by path and only for --mode new."""
+    path = _SCRIPT_DIR / "os_pariah_grid_install.py"
+    name = "os_pariah_grid_install"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 _IDENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _HOST_RE = re.compile(
     r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
@@ -64,8 +89,11 @@ _HOST_RE = re.compile(
 _PASSWORD_RE = re.compile(r"^[A-Za-z0-9_.@:+=,-]{12,128}$")
 _LOCAL_DB_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
+_V2_ONLY_KEYS = {"mode", "grid"}
 _ANSWER_KEYS = {
     "answers_version",
+    "mode",
+    "grid",
     "db_host",
     "db_socket",
     "db_admin_user",
@@ -92,6 +120,8 @@ class BootstrapError(Exception):
 
 @dataclass
 class Answers:
+    mode: str = "existing"
+    grid: dict = field(default_factory=dict)
     admin_uuid: str = ""
     db_host: str = "127.0.0.1"
     db_socket: str = "/run/mysql/mysql.sock"
@@ -108,6 +138,11 @@ class Answers:
     force: bool = False
     # Not answers: set during validation so the plan knows what was supplied.
     robust_ro_password_supplied: bool = field(default=False, repr=False)
+    grid_answers: object = field(default=None, repr=False)
+
+    @property
+    def new_grid(self) -> bool:
+        return self.mode == "new"
 
 
 def load_answers_file(path: str) -> dict:
@@ -119,12 +154,13 @@ def load_answers_file(path: str) -> dict:
     if not isinstance(raw, dict):
         raise BootstrapError("The answers file must contain a JSON object.")
     version = raw.get("answers_version")
-    if version != ANSWERS_VERSION:
+    if version not in SUPPORTED_ANSWERS_VERSIONS:
         raise BootstrapError(
-            f"Unsupported answers_version {version!r}; this bootstrap expects "
-            f"{ANSWERS_VERSION}."
+            f"Unsupported answers_version {version!r}; this bootstrap reads "
+            f"{', '.join(map(str, SUPPORTED_ANSWERS_VERSIONS))}."
         )
-    unknown = sorted(set(raw) - _ANSWER_KEYS)
+    allowed = _ANSWER_KEYS if version >= 2 else _ANSWER_KEYS - _V2_ONLY_KEYS
+    unknown = sorted(set(raw) - allowed)
     if unknown:
         raise BootstrapError(f"Unknown key(s) in answers file: {', '.join(unknown)}")
     return {k: v for k, v in raw.items() if k != "answers_version"}
@@ -144,13 +180,30 @@ def validate_answers(raw: dict) -> Answers:
         if not isinstance(value, str) or not _IDENT_RE.match(value):
             errors.append(f"{label} must be 1-64 letters, digits, '_' or '-'.")
 
-    try:
-        uuid.UUID(str(answers.admin_uuid))
-    except ValueError:
-        errors.append(
-            "admin_uuid must be the OpenSim PrincipalID (a UUID) of the account that "
-            "becomes Super Admin."
-        )
+    if answers.mode not in MODES:
+        errors.append("mode must be 'existing' or 'new'.")
+    if answers.new_grid:
+        grid_mod = _load_grid_module()
+        answers.grid_answers, grid_errors = grid_mod.validate_grid_answers(answers.grid)
+        errors.extend(grid_errors)
+        if answers.admin_uuid:
+            errors.append(
+                "admin_uuid is created by new-grid mode (the admin avatar); leave it out."
+            )
+        if answers.robust_db_name != grid_mod.ROBUST_DB:
+            errors.append(
+                f"robust_db_name is always {grid_mod.ROBUST_DB!r} in new-grid mode."
+            )
+    else:
+        if answers.grid:
+            errors.append("grid answers only apply to mode 'new'.")
+        try:
+            uuid.UUID(str(answers.admin_uuid))
+        except ValueError:
+            errors.append(
+                "admin_uuid must be the OpenSim PrincipalID (a UUID) of the account that "
+                "becomes Super Admin."
+            )
     answers.admin_uuid = str(answers.admin_uuid).strip().lower()
 
     for label, host in (
@@ -225,7 +278,7 @@ def render_conf(answers: Answers, instance, *, redact: bool = False) -> str:
         f"ROBUST_DB_NAME={answers.robust_db_name}",
         "",
         "# Portal Super Admin (OpenSim PrincipalID).",
-        f"ADMIN_UUID={answers.admin_uuid}",
+        f"ADMIN_UUID={answers.admin_uuid or '<created with the admin avatar>'}",
     ]
     if answers.portal_host:
         lines += [
@@ -306,8 +359,19 @@ def robust_grant_sql(answers: Answers) -> tuple[str, tuple]:
     )
 
 
+def seed_settings_path(instance) -> str:
+    return os.path.join(instance.conf_dir, "seed-settings.json")
+
+
 def build_plan(answers: Answers, instance) -> list[Action]:
-    actions = [
+    actions: list[Action] = []
+    if answers.new_grid:
+        grid_mod = _load_grid_module()
+        actions += [
+            Action(kind, f"[new grid] {summary}", detail)
+            for kind, summary, detail in grid_mod.build_grid_plan(answers.grid_answers)
+        ]
+    actions += [
         Action(
             "sql",
             f"Create portal database {instance.db_name} and account "
@@ -316,7 +380,7 @@ def build_plan(answers: Answers, instance) -> list[Action]:
         ),
         Action(
             "check",
-            f"Verify the existing grid database {answers.robust_db_name} is present "
+            f"Verify the grid database {answers.robust_db_name} is present "
             "and looks like Robust (UserAccounts table). Read-only.",
         ),
         Action(
@@ -334,6 +398,15 @@ def build_plan(answers: Answers, instance) -> list[Action]:
             },
         ),
     ]
+    if answers.new_grid:
+        actions.append(
+            Action(
+                "file",
+                f"Write {seed_settings_path(instance)}: portal settings matching the new "
+                "grid, applied once on first start",
+                {"settings": _load_grid_module().settings_seed(answers.grid_answers)},
+            )
+        )
     if answers.portal_host:
         actions.append(
             Action(
@@ -397,9 +470,16 @@ class Host:
         shutil.copy2(path, dest)
         return dest
 
-    def run(self, cmd: list[str]) -> tuple[int, str]:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    def run(
+        self, cmd: list[str], *, input: str | None = None, cwd: str | None = None
+    ) -> tuple[int, str]:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, check=False, input=input, cwd=cwd
+        )
         return proc.returncode, (proc.stdout + proc.stderr).strip()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
 
     def admin_connection(self, answers: Answers):
         import pymysql
@@ -452,12 +532,33 @@ def preflight(answers: Answers, instance, host: Host, *, dry_run: bool) -> None:
         for path in (answers.tls_cert, answers.tls_key):
             if not host.exists(path):
                 raise BootstrapError(f"TLS file not found: {path}")
+    if answers.new_grid:
+        grid_mod = _load_grid_module()
+        # A grid this bootstrap started installing may be resumed; any other grid wins.
+        if grid_mod.install_state(host) is None:
+            found = grid_mod.detect_existing_grid(host)
+            if found:
+                raise BootstrapError(
+                    "Refusing to install a new grid: this host already has one "
+                    f"({', '.join(found)}). Use --mode existing to attach the portal "
+                    "to it."
+                )
 
 
 def execute(answers: Answers, instance, host: Host, log) -> dict:
     """Run the plan. Order matters: nothing is written to disk until the DB steps succeed."""
     preflight(answers, instance, host, dry_run=False)
     token = secrets.token_urlsafe(32)
+
+    grid_result = None
+    if answers.new_grid:
+        grid_mod = _load_grid_module()
+        log("Installing a new grid on this host (resumable; re-run to continue)...")
+        try:
+            grid_result = grid_mod.install_grid(answers.grid_answers, host, log)
+        except grid_mod.GridInstallError as exc:
+            raise BootstrapError(f"New grid install stopped: {exc}") from exc
+        answers.admin_uuid = grid_result["admin_uuid"]
 
     log("Connecting to MariaDB as an administrator...")
     try:
@@ -568,6 +669,18 @@ def execute(answers: Answers, instance, host: Host, log) -> dict:
     )
     log(f"Wrote {instance.conf_path}")
 
+    if answers.new_grid:
+        seed = _load_grid_module().settings_seed(answers.grid_answers)
+        seed["grid_provider"] = "managed"
+        host.write_file(
+            seed_settings_path(instance),
+            json.dumps(seed, indent=2) + "\n",
+            0o640,
+            "os-pariah",
+            "opensim",
+        )
+        log(f"Wrote {seed_settings_path(instance)}")
+
     if answers.portal_host:
         _configure_nginx(answers, instance, host, log)
 
@@ -592,13 +705,17 @@ def execute(answers: Answers, instance, host: Host, log) -> dict:
     log(f"Started {instance.unit_name}")
 
     url_host = answers.portal_host or "<your-portal-host>"
-    return {
+    outcome = {
+        "mode": answers.mode,
         "setup_url": f"https://{url_host}/setup/unlock",
         "portal_host": answers.portal_host,
         "setup_token": token,
         "conf_path": instance.conf_path,
         "conf_backup": backup,
     }
+    if grid_result:
+        outcome["grid"] = grid_result
+    return outcome
 
 
 def _configure_nginx(answers: Answers, instance, host: Host, log) -> None:
@@ -643,7 +760,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Never prompt; fail if answers are missing.",
     )
     p.add_argument(
-        "--answers", metavar="FILE", help="JSON answers file (answers_version 1)."
+        "--answers", metavar="FILE", help="JSON answers file (answers_version 2)."
     )
     p.add_argument(
         "--json", action="store_true", dest="as_json", help="Print a JSON result."
@@ -653,6 +770,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--force", action="store_true", help="Redo an already bootstrapped install."
+    )
+    p.add_argument(
+        "--mode",
+        choices=MODES,
+        help=(
+            "existing: attach to the grid already on this host (default). "
+            "new: install a grid on a virgin Leap 16 host first."
+        ),
     )
     p.add_argument("--admin-uuid", help="OpenSim PrincipalID that becomes Super Admin.")
     p.add_argument("--portal-host", help="Public hostname, e.g. portal.example.com.")
@@ -673,10 +798,46 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def collect_answers(args, *, interactive: bool, prompt=input) -> Answers:
+_NEW_GRID_PROMPTS = (
+    ("grid_name", "Grid name (e.g. My Grid): ", None),
+    ("grid_domain", "Grid domain (e.g. example.com): ", None),
+    ("robust_hostname", "Robust host label [robust] (robust.<domain>): ", "robust"),
+    ("region_name", "First region name [Welcome]: ", "Welcome"),
+    ("admin_first", "Admin avatar first name: ", None),
+    ("admin_last", "Admin avatar last name: ", None),
+    ("admin_email", "Admin avatar email: ", None),
+)
+
+
+def _prompt_new_grid(grid: dict, prompt, secret_prompt) -> dict:
+    grid = dict(grid)
+    for key, text, default in _NEW_GRID_PROMPTS:
+        if key not in grid:
+            grid[key] = prompt(text).strip() or (default or "")
+    if "admin_password" not in grid:
+        grid["admin_password"] = secret_prompt("Admin avatar password: ")
+    return grid
+
+
+def collect_answers(
+    args, *, interactive: bool, prompt=input, host=None, secret_prompt=None
+) -> Answers:
     raw: dict = {}
     if args.answers:
         raw.update(load_answers_file(args.answers))
+    if getattr(args, "mode", None):
+        raw["mode"] = args.mode
+    if (
+        interactive
+        and "mode" not in raw
+        and host is not None
+        and not _load_grid_module().detect_existing_grid(host)
+    ):
+        answer = prompt(
+            "No OpenSim grid found on this host. Install a new grid here? [y/N]: "
+        )
+        if answer.strip().lower() in ("y", "yes"):
+            raw["mode"] = "new"
     for flag, key in (
         ("admin_uuid", "admin_uuid"),
         ("portal_host", "portal_host"),
@@ -692,7 +853,17 @@ def collect_answers(args, *, interactive: bool, prompt=input) -> Answers:
     if args.force:
         raw["force"] = True
 
-    if interactive:
+    if interactive and raw.get("mode") == "new":
+        if secret_prompt is None:
+            import getpass
+
+            secret_prompt = getpass.getpass
+        raw["grid"] = _prompt_new_grid(raw.get("grid") or {}, prompt, secret_prompt)
+        if "portal_host" not in raw:
+            raw["portal_host"] = prompt(
+                "Public portal hostname (e.g. portal.example.com), blank to skip: "
+            ).strip()
+    elif interactive:
         if not raw.get("admin_uuid"):
             raw["admin_uuid"] = prompt(
                 "OpenSim PrincipalID (UUID) of your admin account: "
@@ -746,7 +917,9 @@ def main(argv=None, *, host: Host | None = None, prompt=input) -> int:
         interactive = (
             (not args.non_interactive) and sys.stdin.isatty() and not args.dry_run
         )
-        answers = collect_answers(args, interactive=interactive, prompt=prompt)
+        answers = collect_answers(
+            args, interactive=interactive, prompt=prompt, host=host
+        )
         if args.dry_run:
             preflight(answers, instance, host, dry_run=True)
             plan = build_plan(answers, instance)
@@ -759,7 +932,10 @@ def main(argv=None, *, host: Host | None = None, prompt=input) -> int:
             if args.as_json:
                 print(json.dumps(result, indent=2))
             else:
-                print(f"DRY RUN: nothing will be changed (instance: {instance.id}).\n")
+                print(
+                    f"DRY RUN: nothing will be changed (instance: {instance.id}, "
+                    f"mode: {answers.mode}).\n"
+                )
                 for i, action in enumerate(plan, 1):
                     print(f"{i}. [{action.kind}] {action.summary}")
                     for stmt in action.detail.get("statements", []):
@@ -776,6 +952,9 @@ def main(argv=None, *, host: Host | None = None, prompt=input) -> int:
         else:
             print()
             print("OS-Pariah bootstrap complete.")
+            if "grid" in outcome:
+                print(f"  Grid (Robust): {outcome['grid']['robust_url']}")
+                print(f"  Admin avatar : {answers.admin_uuid}")
             print(f"  Setup page : {outcome['setup_url']}")
             print(f"  Setup token: {outcome['setup_token']}")
             print("  (The token is also in " + instance.setup_token_path + ".)")

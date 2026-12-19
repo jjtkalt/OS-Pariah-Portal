@@ -89,7 +89,7 @@ class FakeHost:
         self.files[dest] = self.read_text(path)
         return dest
 
-    def run(self, cmd):
+    def run(self, cmd, *, input=None, cwd=None):
         self.commands.append(list(cmd))
         if cmd[:2] == ["nginx", "-t"] and not self.nginx_ok:
             return 1, "bad config"
@@ -457,6 +457,209 @@ def test_new_token_only_writes_a_token(capsys):
 
 def test_new_token_requires_root(capsys):
     assert _run(["--new-token"], _host(root=False)) == 1
+
+
+# ------------------------------------------------------------------- new-grid mode
+
+GRID = {
+    "grid_name": "Example Grid",
+    "grid_domain": "example.org",
+    "admin_first": "Grid",
+    "admin_last": "Owner",
+    "admin_password": "S3cret-pass!",
+    "admin_email": "owner@example.org",
+}
+NEW_ADMIN = "99999999-8888-7777-6666-555555555555"
+
+
+def _answers_file(tmp_path, **body):
+    path = tmp_path / "answers.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return str(path)
+
+
+def _new_file(tmp_path, **over):
+    body = {
+        "answers_version": 2,
+        "mode": "new",
+        "grid": GRID,
+        "portal_host": "portal.example.org",
+    }
+    body.update(over)
+    return _answers_file(tmp_path, **body)
+
+
+def test_version_1_answers_cannot_ask_for_new_mode(tmp_path):
+    path = _answers_file(tmp_path, answers_version=1, mode="new", grid=GRID)
+    with pytest.raises(boot.BootstrapError, match="mode"):
+        boot.load_answers_file(path)
+
+
+def test_version_1_answers_still_mean_existing_mode(tmp_path):
+    path = _answers_file(tmp_path, answers_version=1, admin_uuid=ADMIN)
+    raw = boot.load_answers_file(path)
+    assert boot.validate_answers(raw).mode == "existing"
+
+
+def test_new_mode_validation():
+    a = boot.validate_answers({"mode": "new", "grid": GRID})
+    assert a.new_grid and a.grid_answers.grid_nick == "EG"
+    assert a.admin_uuid == ""
+    with pytest.raises(boot.BootstrapError, match="admin_uuid is created"):
+        boot.validate_answers({"mode": "new", "grid": GRID, "admin_uuid": ADMIN})
+    with pytest.raises(boot.BootstrapError, match="grid.admin_email"):
+        boot.validate_answers({"mode": "new", "grid": {**GRID, "admin_email": "x"}})
+    with pytest.raises(boot.BootstrapError, match="only apply to mode 'new'"):
+        boot.validate_answers({"admin_uuid": ADMIN, "grid": GRID})
+    with pytest.raises(boot.BootstrapError, match="mode must be"):
+        boot.validate_answers({"admin_uuid": ADMIN, "mode": "sideways"})
+
+
+def test_new_mode_dry_run_shows_grid_install_then_portal(tmp_path, capsys):
+    host = _host(root=False)
+    code = _run(
+        ["--dry-run", "--non-interactive", "--answers", _new_file(tmp_path)], host
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "mode: new" in out
+    assert out.index("[new grid]") < out.index("Create portal database")
+    assert "SHA256" in out and "seed-settings.json" in out
+    assert "S3cret-pass!" not in out
+    assert host.commands == [] and host.admin is None
+
+
+def test_new_mode_refuses_a_host_with_a_grid(tmp_path, capsys):
+    host = _host(files={"/home/opensim/.gridconf": "gridPort=8002\n"})
+    code = _run(["--non-interactive", "--json", "--answers", _new_file(tmp_path)], host)
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert code == 1
+    assert "Refusing to install a new grid" in error and "--mode existing" in error
+    assert host.commands == [] and host.admin is None
+
+
+def test_new_mode_can_resume_its_own_install(tmp_path, capsys, monkeypatch):
+    grid_mod = boot._load_grid_module()
+    host = _host(
+        files={
+            "/home/opensim/.gridconf": "gridPort=8002\n",
+            grid_mod.STATE_PATH: json.dumps({"done": ["packages"]}),
+        }
+    )
+    monkeypatch.setattr(
+        grid_mod,
+        "install_grid",
+        lambda ga, h, log: {"admin_uuid": NEW_ADMIN, "robust_url": "u"},
+    )
+    assert (
+        _run(["--non-interactive", "--json", "--answers", _new_file(tmp_path)], host)
+        == 0
+    )
+
+
+def test_new_mode_execute_uses_avatar_uuid_and_seeds_settings(
+    tmp_path, capsys, monkeypatch
+):
+    grid_mod = boot._load_grid_module()
+    calls = []
+
+    def fake_install(ga, host, log):
+        calls.append(ga)
+        return {
+            "admin_uuid": NEW_ADMIN,
+            "region_uuid": "r",
+            "region_screen": ga.region_screen,
+            "robust_url": "http://robust.example.org:8002",
+        }
+
+    monkeypatch.setattr(grid_mod, "install_grid", fake_install)
+    host = _host()
+    code = _run(["--non-interactive", "--json", "--answers", _new_file(tmp_path)], host)
+    result = json.loads(capsys.readouterr().out)
+    inst = _instance()
+    assert code == 0 and calls
+    assert result["mode"] == "new" and result["grid"]["admin_uuid"] == NEW_ADMIN
+    assert f"ADMIN_UUID={NEW_ADMIN}" in host.written[inst.conf_path]
+    seed = json.loads(host.written[boot.seed_settings_path(inst)])
+    assert seed["grid_provider"] == "managed"
+    assert seed["IAR_REGION_SCREEN"] == "OpenSim-Welcome"
+    assert host.written[(boot.seed_settings_path(inst), "meta")] == (
+        0o640,
+        "os-pariah",
+        "opensim",
+    )
+    # The portal side is unchanged: the grid account still only gets SELECT.
+    sql = [s for s, _ in host.admin.executed]
+    assert any("GRANT SELECT ON `robust`.*" in s for s in sql)
+
+
+def test_new_mode_install_failure_is_reported_and_writes_no_conf(
+    tmp_path, capsys, monkeypatch
+):
+    grid_mod = boot._load_grid_module()
+
+    def broken(ga, host, log):
+        raise grid_mod.GridInstallError("dotnet build failed")
+
+    monkeypatch.setattr(grid_mod, "install_grid", broken)
+    host = _host()
+    assert (
+        _run(["--non-interactive", "--json", "--answers", _new_file(tmp_path)], host)
+        == 1
+    )
+    assert (
+        "New grid install stopped: dotnet build failed"
+        in json.loads(capsys.readouterr().out)["error"]
+    )
+    assert _instance().conf_path not in host.written
+
+
+def test_existing_mode_never_runs_the_grid_installer(capsys, monkeypatch):
+    grid_mod = boot._load_grid_module()
+    monkeypatch.setattr(
+        grid_mod,
+        "install_grid",
+        lambda *a: pytest.fail("installer ran in existing mode"),
+    )
+    host = _host()
+    assert _go(host, "--mode", "existing") == 0
+    assert boot.seed_settings_path(_instance()) not in host.written
+
+
+def test_interactive_offers_new_mode_only_on_an_empty_host():
+    args = boot.build_parser().parse_args([])
+    answers = iter(
+        [
+            "y",
+            "Example Grid",
+            "example.org",
+            "",
+            "",
+            "Grid",
+            "Owner",
+            "owner@example.org",
+            "",
+        ]
+    )
+    a = boot.collect_answers(
+        args,
+        interactive=True,
+        prompt=lambda text: next(answers),
+        host=_host(),
+        secret_prompt=lambda text: "S3cret-pass!",
+    )
+    assert a.new_grid and a.grid_answers.region_name == "Welcome"
+
+    asked = []
+    busy = _host(files={"/home/opensim/GridTools": ""})
+
+    def prompt(text):
+        asked.append(text)
+        return ADMIN if "UUID" in text else ""
+
+    a = boot.collect_answers(args, interactive=True, prompt=prompt, host=busy)
+    assert a.mode == "existing"
+    assert not any("Install a new grid" in t for t in asked)
 
 
 def test_real_host_write_file_is_never_wider_than_final_mode(tmp_path, monkeypatch):

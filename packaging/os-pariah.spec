@@ -79,6 +79,12 @@ mkdir -p %{buildroot}/home/opensim/Backups/portal
 cp -r app scripts migrations wsgi.py requirements.txt %{buildroot}/opt/os-pariah/
 mkdir -p %{buildroot}/opt/os-pariah/packaging/inworld
 cp -r packaging/inworld/* %{buildroot}/opt/os-pariah/packaging/inworld/
+# New-grid templates, units and run script for `os-pariah-bootstrap --mode new`. The
+# units are copied into /etc/systemd/system only by that command, never by this RPM, so
+# an existing grid's own robust@/opensim@ units are never replaced.
+mkdir -p %{buildroot}/opt/os-pariah/packaging/grid
+cp -r packaging/grid/* %{buildroot}/opt/os-pariah/packaging/grid/
+chmod 0755 %{buildroot}/opt/os-pariah/packaging/grid/bin/os-pariah-grid-run
 
 # Install the default blank config template
 cp .env.example %{buildroot}/etc/os-pariah/os-pariah.conf
@@ -165,11 +171,12 @@ nginx -t && systemctl reload nginx.service || echo "Need to manually fix and sta
 echo "========================================================="
 echo "OS-Pariah Installed Successfully!"
 echo "Next (one command, as root):"
-echo "  sudo os-pariah-bootstrap"
-echo "It creates the portal database and a read-only account on your EXISTING grid"
-echo "database, writes /etc/os-pariah/os-pariah.conf, and starts the portal. It never"
-echo "modifies OpenSim. Then open https://<your-host>/setup/unlock to finish setup."
-echo "(Preview first with: sudo os-pariah-bootstrap --dry-run)"
+echo "  sudo os-pariah-bootstrap                 # grid already on this host"
+echo "  sudo os-pariah-bootstrap --mode new      # virgin Leap 16 host: install a grid too"
+echo "It creates the portal database and a read-only account on the grid database,"
+echo "writes /etc/os-pariah/os-pariah.conf, and starts the portal. Existing grids are"
+echo "never modified. Then open https://<your-host>/setup/unlock to finish setup."
+echo "(Preview first with --dry-run.)"
 echo ""
 echo "IMPORTANT: If your FSAssets path differs from the default, update the cache path in the Portal UI (System & Backend)."
 echo "========================================================="

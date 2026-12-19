@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Robust log4net config (os-pariah-bootstrap new grid). Daily-rotated files named
+     Robust-<instance>.log.YYYY-MM-DD are what the portal's gatekeeper log worker ingests. -->
+<log4net>
+  <appender name="Console" type="OpenSim.Framework.Console.OpenSimAppender, OpenSim.Framework.Console">
+    <filter type="log4net.Filter.LoggerMatchFilter">
+      <loggerToMatch value="special"/>
+      <acceptOnMatch value="false"/>
+    </filter>
+    <layout type="log4net.Layout.PatternLayout">
+      <conversionPattern value="%date{HH:mm:ss} - %message" />
+    </layout>
+  </appender>
+
+  <appender name="LogFileAppender" type="log4net.Appender.RollingFileAppender">
+    <file type="log4net.Util.PatternString" value="/home/opensim/Log/Robust-%env{InstName}.log" />
+    <appendToFile value="true" />
+    <rollingStyle value="Date" />
+    <datePattern value="'.'yyyy-MM-dd" />
+    <staticLogFileName value="true" />
+    <filter type="log4net.Filter.LoggerMatchFilter">
+      <loggerToMatch value="special"/>
+      <acceptOnMatch value="false"/>
+    </filter>
+    <layout type="log4net.Layout.PatternLayout">
+      <conversionPattern value="%date %-5level (%thread) - %logger %message%newline" />
+    </layout>
+  </appender>
+
+  <root>
+    <level value="INFO" />
+    <appender-ref ref="Console" />
+    <appender-ref ref="LogFileAppender" />
+  </root>
+</log4net>

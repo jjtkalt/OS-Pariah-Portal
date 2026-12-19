@@ -139,7 +139,9 @@ Reopening a step after first boot is a nudge (admin banner), not a lock-out. The
 2. A step added after the wizard shipped must be `StepKind.ADVISORY`: existing installs see it as a pending item and a banner for Super Admins; it never gates a working portal.
 3. Bump a step's `version` when its requirements change; installs that completed an older version get it reopened as pending (advisory).
 4. Settings come from `KNOWN_SETTINGS` (`app/utils/schema.py`), the single source of truth for labels, types and defaults. Bootstrap-level facts (DB credentials, `ADMIN_UUID`, hostnames) belong to the conf file and the bootstrap CLI, not a step.
-5. Steps never touch OpenSim. The `external` grid provider is read-only by construction; only a future provider that declares a mutating capability may contribute such steps (tests enforce that the wizard and bootstrap never reference OpenSim ini files, `sync_robust`/`sync_firewall`, or OpenSim service units).
+5. Steps never touch OpenSim. The `external` grid provider is read-only by construction. The `managed` provider (grid installed by `os-pariah-bootstrap --mode new`) declares the mutating capabilities because the **root CLI** used them; its only extra wizard step, `grid_status`, is a read-only check. Tests enforce that `app/setup` and the bootstrap script never reference OpenSim ini files, `sync_robust`/`sync_firewall`, or OpenSim service units, and that nothing under `app/` loads the installer (`scripts/os_pariah_grid_install.py`).
+
+**Managed grids (`--mode new`).** Install progress lives in `/var/lib/os-pariah/grid-install.json` (`0600 root`; re-run the same command to resume a failed install). Robust and region processes run as `opensim` in screen sessions `Robust-main` / `OpenSim-<Region>` via `robust@.service` / `opensim@.service` in `/etc/systemd/system`; attach with `sudo -u opensim screen -r Robust-main`. Grid DB credentials are only in `/home/opensim/.gridconf` (`0600`). The templates, units and run script ship in `/opt/os-pariah/packaging/grid/`; the RPM never installs the units itself.
 
 ## Theming (custom CSS)
 

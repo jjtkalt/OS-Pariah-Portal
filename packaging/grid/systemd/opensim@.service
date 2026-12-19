@@ -1,0 +1,22 @@
+[Unit]
+Description=OpenSim Region (%i)
+After=network-online.target mariadb.service robust.target
+Wants=network-online.target
+PartOf=opensim.target
+
+[Service]
+Type=simple
+User=opensim
+Group=opensim
+Environment=InstName=%i
+LimitSTACK=262144
+ExecStartPre=@@GRID_BIN@@/os-pariah-grid-run wait-robust
+ExecStart=@@GRID_BIN@@/os-pariah-grid-run region %i
+ExecStop=@@GRID_BIN@@/os-pariah-grid-run stop OpenSim-%i
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=5min
+TimeoutStopSec=3min
+
+[Install]
+WantedBy=opensim.target

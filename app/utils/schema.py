@@ -394,9 +394,12 @@ KNOWN_SETTINGS = {
             "default": "robust@main.service",
         },
         "grid_provider": {
-            "label": "Grid Provider (setup wizard; leave as 'external' unless told otherwise)",
+            "label": (
+                "Grid Provider (setup wizard): 'external' for a grid you run, 'managed' "
+                "when os-pariah-bootstrap --mode new installed it"
+            ),
             "type": "selectable",
-            "options": "external",
+            "options": "external,managed",
             "default": "external",
             "no_reset": True,
         },

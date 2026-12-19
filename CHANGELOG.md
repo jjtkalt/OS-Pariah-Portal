@@ -12,13 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Gated web wizard at `/setup`:** token-unlocked on a fresh install (Super Admin afterwards) for grid identity, Turnstile, SMTP and Matrix/Discord (skippable), and read-only grid file locations. Fresh bootstrap-created installs are redirected to it until the blocking steps are done; existing installs are never gated and fail-open on any error.
 - **Versioned setup steps** persisted in the new `setup_state` table (migration `013`, explicit `utf8mb4_unicode_ci`). Later releases can add advisory steps or bump versions; Super Admins see an optional banner, nothing locks.
 - **Grid provider interface** with a read-only `external` provider (setting `grid_provider`) and an **instance resolver** (`app/utils/instance.py`, `default` only; other ids reserved). [docs/INSTANCE-ASSUMPTIONS.md](docs/INSTANCE-ASSUMPTIONS.md) records the single-instance assumptions and design rules for future multi-grid and installer work.
+- **New-grid mode `os-pariah-bootstrap --mode new`:** installs a complete grid on a virgin openSUSE Leap 16 host before the usual portal bootstrap (folds the OS-Piriah-Installation script into the portal RPM): .NET 8 and MariaDB (`lower_case_table_names=1`, localhost only, empty-server guard), a pinned and SHA256-verified NGC-Tranquillity 0.9.3.9333 build with the IAR no-password patch, the GridTools `/home/opensim` layout and configs, `robust@`/`opensim@` units with the same screen session names, firewalld services, Robust plus a first region, and the admin avatar (its UUID becomes `ADMIN_UUID`). Resumable via `/var/lib/os-pariah/grid-install.json`; refused when any grid is already present. Existing mode is unchanged and remains the default.
+- Answers files are now `answers_version: 2` (adds `mode` and `grid`); version 1 files are still read as existing mode.
+- **`managed` grid provider** with a read-only *Grid running* wizard step, and `/etc/os-pariah/seed-settings.json`, applied once by `migrate.py` (never overwriting stored values) so a managed install starts with matching grid identity, Robust ports and `IAR_REGION_SCREEN`.
 - New setting `gatekeeper_log_dir` (default `/home/opensim/Log`) used by the gatekeeper log worker instead of a hard-coded path.
 - CI: the `migrate` job now runs migrations twice and verifies the seeded `setup_state`.
 
 ### Changed
 
 - Docs: [DEPLOYMENT.md](docs/DEPLOYMENT.md) leads with the Quick start (install RPM, `os-pariah-bootstrap`, `/setup`); the manual steps remain as the equivalent reference. [OPERATIONS.md](docs/OPERATIONS.md) gains *Setup steps*; ROADMAP and PHILOSOPHY updated.
-- RPM `%post` message points to `os-pariah-bootstrap`.
+- RPM `%post` message points to `os-pariah-bootstrap` (both modes); the RPM ships `packaging/grid/` (templates, units, run script) without installing any OpenSim unit itself.
 
 ## [1.2.5] – 2026-12-02
 

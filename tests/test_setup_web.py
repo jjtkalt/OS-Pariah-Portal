@@ -6,8 +6,11 @@ import pytest
 from fake_setup_db import FakeConn
 
 from app.setup import gate, state
-from app.setup.steps import STEPS, Step, StepKind
+from app.setup.providers import get_provider
+from app.setup.steps import Step, StepKind
 from app.utils.schema import PERM_SUPER_ADMIN
+
+STEPS = tuple(get_provider("external").steps())
 
 ADMIN = "11111111-2222-3333-4444-555555555555"
 TOKEN = "correct-horse-battery-staple-token"

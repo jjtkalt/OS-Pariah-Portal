@@ -1,0 +1,76 @@
+#!/bin/bash
+# Runs Robust / region instances for grids installed by `os-pariah-bootstrap --mode new`.
+# Called by robust@.service and opensim@.service as User=opensim. Layout and screen
+# session names (Robust-<inst>, OpenSim-<inst>) match GridTools so portal features
+# (region control, OAR/IAR screen injection) work unchanged.
+#
+#   os-pariah-grid-run robust <instance>     start Robust in screen (foreground)
+#   os-pariah-grid-run region <instance>     start a region in screen (foreground)
+#   os-pariah-grid-run wait-robust           wait until Robust answers get_grid_info
+#   os-pariah-grid-run stop <screen-name>    ask a console to quit
+set -euo pipefail
+
+GRIDCONF="${HOME}/.gridconf"
+if [ ! -f "${GRIDCONF}" ]; then
+  echo "[ERROR] ${GRIDCONF} not found" >&2
+  exit 2
+fi
+set -a
+# shellcheck disable=SC1090
+. "${GRIDCONF}"
+set +a
+
+kind="${1:-}"
+inst="${2:-}"
+
+case "${kind}" in
+  robust|region)
+    if [[ ! "${inst}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+      echo "[ERROR] invalid instance name '${inst}'" >&2
+      exit 2
+    fi
+    export InstName="${inst}"
+    HOST="$(hostname)"
+    export HOST
+    cd "${binariesDir}/${defaultBinary}"
+    if [ "${kind}" = robust ]; then
+      prog="${robustProg}"
+      ini="${robustsDir}/${inst}"
+      logconfig="${configsDir}/Robust.logconfig"
+      screen_name="Robust-${inst}"
+    else
+      prog="${regionProg}"
+      ini="${regionsDir}/${inst}/local.ini"
+      logconfig="${configsDir}/OpenSim.logconfig"
+      screen_name="OpenSim-${inst}"
+      mkdir -p "/tmp/${regionProg}Stats"
+      MYSQL_PWD="${regionDBPass}" mariadb -h "${regionDBHost}" -u "${regionDBUser}" \
+        -e "CREATE DATABASE IF NOT EXISTS \`${regionProg}_${inst}\`"
+    fi
+    if [ ! -f "${ini}" ]; then
+      echo "[ERROR] no configuration ${ini} for ${screen_name}" >&2
+      exit 3
+    fi
+    mkdir -p "/tmp/${prog}"
+    exec /usr/bin/screen -DmS "${screen_name}" "./${prog}" \
+      --inifile="${ini}" --logconfig="${logconfig}"
+    ;;
+  wait-robust)
+    for _ in $(seq 1 60); do
+      if curl -fsS -m 5 -o /dev/null "http://127.0.0.1:${gridPort}/get_grid_info"; then
+        exit 0
+      fi
+      sleep 2
+    done
+    echo "[ERROR] Robust did not answer on port ${gridPort}" >&2
+    exit 1
+    ;;
+  stop)
+    screen_name="${2:-}"
+    /usr/bin/screen -S "${screen_name}" -p 0 -X stuff $'quit\r' || true
+    ;;
+  *)
+    echo "usage: $0 robust|region <instance> | wait-robust | stop <screen-name>" >&2
+    exit 2
+    ;;
+esac

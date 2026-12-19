@@ -1,5 +1,6 @@
 import contextlib
 import glob
+import json
 import os
 import sys
 
@@ -114,6 +115,45 @@ def ensure_bootstrap_admin(conn):
     conn.commit()
 
 
+def apply_seed_settings(conn, path=None):
+    """Apply settings os-pariah-bootstrap wrote for a grid it installed (--mode new).
+
+    Only KNOWN_SETTINGS keys, never overwriting a stored value; the file is renamed to
+    ``*.applied`` afterwards so an admin's later "reset to default" sticks. Never blocks
+    startup.
+    """
+    try:
+        if _REPO_ROOT not in sys.path:
+            sys.path.insert(0, _REPO_ROOT)
+        if path is None:
+            from app.utils import instance as instance_ctx
+
+            path = os.path.join(instance_ctx.current().conf_dir, "seed-settings.json")
+        if not os.path.exists(path):
+            return
+        from app.utils.schema import KNOWN_SETTINGS
+
+        known = {k for fields in KNOWN_SETTINGS.values() for k in fields}
+        with open(path, encoding="utf-8") as fh:
+            seed = json.load(fh)
+        applied = 0
+        with conn.cursor() as cursor:
+            for key, value in sorted(seed.items()):
+                if key not in known:
+                    print(f"Seed settings: ignoring unknown key {key!r}.")
+                    continue
+                cursor.execute(
+                    "INSERT IGNORE INTO config (config_key, config_value) VALUES (%s, %s)",
+                    (key, str(value)),
+                )
+                applied += 1
+        conn.commit()
+        os.replace(path, path + ".applied")
+        print(f"Seed settings: applied {applied} setting(s) from {path}.")
+    except Exception as e:  # noqa: BLE001 - seeding must not stop the portal
+        print(f"WARNING: could not apply seed settings: {e}")
+
+
 def ensure_setup_state(conn, *, preexisting):
     """Reconcile the setup wizard's step table (issue #25). Never blocks startup.
 
@@ -212,6 +252,7 @@ def apply_migrations():
                 print(f"Skipping {filename} (Already applied to this database).")
 
         ensure_bootstrap_admin(conn)
+        apply_seed_settings(conn)
         ensure_setup_state(conn, preexisting=preexisting)
         print("Database is fully up to date!")
 

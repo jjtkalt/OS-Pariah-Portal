@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -9,8 +10,10 @@ import pytest
 from fake_setup_db import FakeConn, FakeCursor
 
 from app.setup import state
-from app.setup.steps import STEPS
+from app.setup.providers import get_provider
 from scripts import migrate
+
+STEPS = tuple(get_provider("external").steps())
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -27,6 +30,10 @@ class MigrateCursor(FakeCursor):
             db.versions.add(params[0])
             self._rows = []
         elif "config_key = 'grid_provider'" in q:
+            value = db.config.get("grid_provider")
+            self._rows = [(value,)] if value else []
+        elif q.startswith("INSERT IGNORE INTO config"):
+            db.config.setdefault(params[0], params[1])
             self._rows = []
         else:
             try:
@@ -97,6 +104,47 @@ def test_second_run_keeps_progress(run_migrate):
     run_migrate(conn)
     assert state.read_meta(conn)["origin"] == "fresh"
     assert conn.step_status(STEPS[0].id) == "done"
+
+
+def test_seed_settings_apply_once_without_overwriting(tmp_path, capsys):
+    seed = tmp_path / "seed-settings.json"
+    seed.write_text(
+        json.dumps(
+            {
+                "grid_provider": "managed",
+                "grid_name": "Seeded Grid",
+                "IAR_REGION_SCREEN": "OpenSim-Welcome",
+                "not_a_setting": "x",
+            }
+        ),
+        encoding="utf-8",
+    )
+    conn = MigrateConn()
+    conn.config["grid_name"] = "Admin Choice"
+    migrate.apply_seed_settings(conn, str(seed))
+    assert conn.config["grid_provider"] == "managed"
+    assert conn.config["IAR_REGION_SCREEN"] == "OpenSim-Welcome"
+    assert conn.config["grid_name"] == "Admin Choice"
+    assert "not_a_setting" not in conn.config
+    assert not seed.exists() and (tmp_path / "seed-settings.json.applied").exists()
+    assert "ignoring unknown key" in capsys.readouterr().out
+
+
+def test_managed_provider_seed_selects_managed_steps(run_migrate):
+    conn = MigrateConn()
+    conn.config["grid_provider"] = "managed"
+    run_migrate(conn)
+    managed = {s.id for s in get_provider("managed").steps()}
+    assert "grid_status" in managed
+    assert set(state.read_steps(conn)) == managed
+    assert state.read_meta(conn)["provider"] == "managed"
+
+
+def test_broken_seed_file_never_blocks_startup(tmp_path, capsys):
+    seed = tmp_path / "seed-settings.json"
+    seed.write_text("{not json", encoding="utf-8")
+    migrate.apply_seed_settings(MigrateConn(), str(seed))
+    assert "WARNING" in capsys.readouterr().out
 
 
 def test_setup_state_problems_never_block_startup(capsys):

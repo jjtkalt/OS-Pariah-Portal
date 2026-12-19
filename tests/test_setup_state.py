@@ -8,7 +8,12 @@ from pathlib import Path
 from fake_setup_db import FakeConn
 
 from app.setup import providers, state
-from app.setup.providers import Capability, ExternalGridProvider, get_provider
+from app.setup.providers import (
+    Capability,
+    ExternalGridProvider,
+    ManagedGridProvider,
+    get_provider,
+)
 from app.setup.steps import STEPS, Step, StepContext, StepKind
 from app.utils.schema import KNOWN_SETTINGS
 
@@ -49,8 +54,17 @@ def test_registry_ids_are_unique_and_pinned():
     ids = [s.id for s in STEPS]
     assert len(ids) == len(set(ids))
     # Ids are stable forever (stored in setup_state): adding is fine, renaming is not.
-    assert ids[:6] == [
+    assert [s.id for s in get_provider("external").steps()] == [
         "host_bootstrap",
+        "grid_identity",
+        "turnstile",
+        "smtp",
+        "notifications",
+        "read_paths",
+    ]
+    assert [s.id for s in get_provider("managed").steps()] == [
+        "host_bootstrap",
+        "grid_status",
         "grid_identity",
         "turnstile",
         "smtp",
@@ -353,7 +367,9 @@ def test_external_provider_is_read_only():
     assert isinstance(provider, ExternalGridProvider)
     assert provider.capabilities == {Capability.READ_GRID}
     assert not provider.mutating
-    assert [s.id for s in provider.steps()] == [s.id for s in STEPS]
+    assert [s.id for s in provider.steps()] == [
+        s.id for s in STEPS if s.providers is None
+    ]
 
 
 def test_unknown_provider_falls_back_to_read_only_external():
@@ -362,9 +378,71 @@ def test_unknown_provider_falls_back_to_read_only_external():
     assert get_provider("").id == "external"
 
 
-def test_shipped_providers_are_all_non_mutating():
-    for provider_id in providers.provider_ids():
-        assert not get_provider(provider_id).mutating
+def test_only_the_managed_provider_is_mutating():
+    assert {p for p in providers.provider_ids() if get_provider(p).mutating} == {
+        "managed"
+    }
+    managed = get_provider("managed")
+    assert isinstance(managed, ManagedGridProvider)
+    assert managed.capabilities >= providers.MUTATING_CAPABILITIES
+
+
+def test_managed_only_steps_are_read_only_checks():
+    """The web wizard never installs: provider-scoped steps store no settings."""
+    for step in STEPS:
+        if step.providers is not None:
+            assert step.auto and step.check_fn is not None
+            assert step.settings == ()
+
+
+def test_grid_provider_setting_offers_every_registered_provider():
+    meta = KNOWN_SETTINGS["System & Backend (Requires Restart)"]["grid_provider"]
+    assert set(meta["options"].split(",")) == set(providers.provider_ids())
+
+
+def test_grid_status_check_reports_robust_down_and_missing_regions(monkeypatch):
+    from app.setup import steps as steps_mod
+
+    class RegionsCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=()):
+            assert sql == "SELECT COUNT(*) AS n FROM regions"
+
+        def fetchone(self):
+            return {"n": 0}
+
+    class Robust:
+        def cursor(self):
+            return RegionsCursor()
+
+    def down(port, timeout=5.0):
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(steps_mod, "_robust_answers", down)
+    ctx = StepContext(conn=FakeConn(), robust_factory=Robust, env={})
+    check = steps_mod.get_step("grid_status", "managed").check(ctx)
+    assert any("8002" in e for e in check.errors)
+    assert any("No region" in w for w in check.warnings)
+
+    monkeypatch.setattr(steps_mod, "_robust_answers", lambda port, timeout=5.0: True)
+    check = steps_mod.get_step("grid_status", "managed").check(ctx)
+    assert check.ok
+    assert steps_mod.get_step("grid_status", "external") is None
+
+
+def test_app_never_imports_the_grid_installer():
+    """Installing OpenSim is root-CLI only: nothing under app/ may load it."""
+    for path in (ROOT / "app").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "os_pariah_grid_install" not in text, path
+        assert "packaging/grid" not in text, path
+    boot = (ROOT / "scripts" / "os_pariah_bootstrap.py").read_text(encoding="utf-8")
+    assert "import os_pariah_grid_install" not in boot  # loaded lazily by path only
 
 
 def test_a_provider_with_mutating_capability_is_flagged_and_scopes_its_steps():

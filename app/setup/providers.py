@@ -1,10 +1,12 @@
 """Grid providers: how a grid comes to exist, as far as the setup wizard is concerned.
 
-Slice A ships exactly one provider, ``external``: the grid (OpenSim/Robust) already
-exists, OS-Pariah only *reads* it. The wizard core never installs or reconfigures
-OpenSim. A future provider (for example OS-Pariah Installation) may declare mutating
-capabilities and contribute extra steps through the same registry; nothing else is
-allowed to touch OpenSim.
+Two providers ship:
+
+* ``external``: the grid (OpenSim/Robust) already existed; OS-Pariah only *reads* it.
+* ``managed``: ``os-pariah-bootstrap --mode new`` installed the grid on this host. It
+  declares the mutating capabilities because the root-only CLI used them; the web
+  wizard still only *checks* the grid (its extra step is read-only). Installing or
+  reconfiguring OpenSim stays in the CLI, never in app/.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 DEFAULT_PROVIDER_ID = "external"
+MANAGED_PROVIDER_ID = "managed"
 
 
 class Capability(StrEnum):
@@ -60,6 +63,14 @@ class ExternalGridProvider(GridProvider):
     capabilities = frozenset({Capability.READ_GRID})
 
 
+class ManagedGridProvider(GridProvider):
+    """A grid installed on this host by ``os-pariah-bootstrap --mode new`` (CLI, root)."""
+
+    id = MANAGED_PROVIDER_ID
+    title = "Grid installed by OS-Pariah"
+    capabilities = frozenset({Capability.READ_GRID, *MUTATING_CAPABILITIES})
+
+
 _PROVIDERS: dict[str, GridProvider] = {}
 
 
@@ -81,3 +92,4 @@ def provider_ids() -> list[str]:
 
 
 register_provider(ExternalGridProvider())
+register_provider(ManagedGridProvider())

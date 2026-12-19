@@ -200,3 +200,14 @@ def test_bootstrap_wrapper_is_packaged():
     wrapper = (PACKAGING / "os-pariah-bootstrap").read_text(encoding="utf-8")
     assert wrapper.startswith("#!/bin/sh")
     assert "/opt/os-pariah/scripts/os_pariah_bootstrap.py" in wrapper
+
+
+def test_new_grid_assets_are_packaged_but_units_are_not_installed_by_rpm():
+    spec = (PACKAGING / "os-pariah.spec").read_text(encoding="utf-8")
+    assert "cp -r packaging/grid/* %{buildroot}/opt/os-pariah/packaging/grid/" in spec
+    assert "packaging/grid/bin/os-pariah-grid-run" in spec
+    # robust@/opensim@ units belong to the grid; only `bootstrap --mode new` copies them.
+    for unit in ("robust@.service", "opensim@.service", "robust.target"):
+        assert f"/usr/lib/systemd/system/{unit}" not in spec
+    run = PACKAGING / "grid" / "bin" / "os-pariah-grid-run"
+    assert run.stat().st_mode & 0o111

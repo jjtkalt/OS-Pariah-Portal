@@ -1,0 +1,7 @@
+[Unit]
+Description=OpenSim Robust services
+Requires=mariadb.service
+After=network-online.target mariadb.service
+
+[Install]
+WantedBy=multi-user.target
