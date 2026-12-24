@@ -175,7 +175,7 @@ jobs:
 
     # 7. Attach the finished .rpm (+ checksum) to your GitHub Release
     - name: Attach RPM to GitHub Release
-      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+      uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
       with:
         # Main package only — os-pariah-*.rpm also matched empty *-debugsource-*.rpm.
         files: |
